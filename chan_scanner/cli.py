@@ -6,10 +6,85 @@ import json
 import math
 from pathlib import Path
 import sys
+import time
+import unicodedata
 
 from .market import MarketData, normalize_symbol, validate_bars
-from .report import atomic_text, json_text, save_result
+from .report import DEFAULT_DASHBOARD_PORT, atomic_text, json_text, save_result
 from .scanner import CHINA, ScanFailure, Settings, run_scan
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class ConsoleProgress:
+    """One animated line on a terminal, plain lines when the output is piped."""
+
+    FRAMES = "|/-\\"
+
+    def __init__(self, stream=None):
+        self.stream = stream or sys.stdout
+        self.tty = self.stream.isatty()
+        self.started = 0.0
+        self.frame = 0
+        self.dirty = False
+
+    @staticmethod
+    def clock(seconds):
+        whole = max(0, int(seconds))
+        return f"{whole // 60}:{whole % 60:02d}"
+
+    def _line(self, text):
+        # Pad by display width: CJK glyphs take two terminal columns, so a
+        # str.ljust() would leave the previous frame's tail on screen.
+        pad = max(0, 76 - sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text))
+        self.stream.write("\r" + text + " " * pad)
+        self.stream.flush()
+        self.dirty = True
+
+    def stage(self, label):
+        self.started = time.monotonic()
+        if self.tty:
+            self._line(f"{self.FRAMES[self.frame]} {label}…")
+        else:
+            self.stream.write(label + "…\n")
+            self.stream.flush()
+
+    def scan(self, done, total):
+        if not self.tty:
+            self.stream.write(f"日 K 分析进度：{done}/{total}\n")
+            self.stream.flush()
+            return
+        elapsed = max(1e-6, time.monotonic() - self.started)
+        rate = done / elapsed
+        left = (total - done) / rate if rate > 0 else 0
+        width = 18
+        filled = min(width, int(width * done / total)) if total else 0
+        bar = "#" * filled + "-" * (width - filled)
+        percent = int(done * 100 / total) if total else 0
+        self.frame = (self.frame + 1) % len(self.FRAMES)
+        self._line(f"{self.FRAMES[self.frame]} [{bar}] {done}/{total} {percent:3d}%  "
+                   f"已用 {self.clock(elapsed)}  剩余 {self.clock(left)}")
+
+    def close(self):
+        if self.tty and self.dirty:
+            self.stream.write("\n")
+            self.stream.flush()
+            self.dirty = False
+
+
+def first_run_notice(output_dir, limit=0):
+    """Explain the wait before the very first scan."""
+    if (Path(output_dir) / "latest.json").exists():
+        return
+    rule = "─" * 58
+    print(rule)
+    if limit:
+        print(f" 首次试扫：只分析前 {limit} 只个股的日 K（结果会标为限定数量）")
+        print(" 扫描只在本机运行，Ctrl+C 可随时中断")
+    else:
+        print(" 首次扫描：需要联网拉取沪深北 5,500 多只个股的日 K")
+        print(" 通常 3–5 分钟；扫描只在本机运行，Ctrl+C 可随时中断")
+    print(rule, flush=True)
 
 
 class FileData:
@@ -69,7 +144,10 @@ def parser():
     ap.add_argument("--limit", type=int, default=0, help="仅试扫前N只；默认0扫全市场")
     ap.add_argument("--timeout", type=float, default=15, help="单次网络请求超时秒数")
     ap.add_argument("--retries", type=int, default=2, help="网络失败最大重试次数，默认2")
-    ap.add_argument("--output-dir", type=Path, default=Path("results"), help="结果文件夹，默认results")
+    ap.add_argument("--output-dir", type=Path, default=ROOT / "results",
+                    help="结果文件夹，默认仓库内的 results/（与看板共用）")
+    ap.add_argument("--port", type=int, default=DEFAULT_DASHBOARD_PORT,
+                    help=f"--open 时使用的看板端口，默认{DEFAULT_DASHBOARD_PORT}")
     ap.add_argument("--open", action="store_true", help="完成后启动可重新扫描的本机页面，并保持服务运行")
     return ap
 
@@ -97,14 +175,21 @@ def main(argv=None):
                     raise ValueError("--codes 必须为非空股票代码列表")
                 symbols = [{"symbol": normalize_symbol(code), "name": normalize_symbol(code)} for code in codes]
 
+        console = ConsoleProgress()
+        if not (args.demo or args.input):
+            first_run_notice(args.output_dir, args.limit)
+
         def progress(stage, done, total):
             if stage == "list":
-                print("读取股票列表与完成日 K 日期…", flush=True)
+                console.stage("正在读取沪深北股票列表与交易日")
             else:
-                print(f"日 K 分析进度：{done}/{total}", flush=True)
+                console.scan(done, total)
 
-        result = run_scan(provider=provider, symbols=symbols, settings=settings, progress=progress)
-        directory = save_result(result, args.output_dir)
+        try:
+            result = run_scan(provider=provider, symbols=symbols, settings=settings, progress=progress)
+        finally:
+            console.close()
+        directory = save_result(result, args.output_dir, dashboard_port=args.port)
         print(f"数据日期 {result['market_date']}；分析 {result['success']}/{result['requested']}；命中 {result['hits']}；失败 {len(result['errors'])}；旧日期 {result['stale']}；历史不足 {result['insufficient']}")
         for warning in result["warnings"]:
             print("提示：" + warning)
@@ -113,10 +198,12 @@ def main(argv=None):
         print(f"全量结构：{directory / 'structures.jsonl'}")
         if args.open:
             from .server import main as serve_main
-            serve_args = ["--output-dir", str(args.output_dir.resolve())]
+            serve_args = ["--output-dir", str(args.output_dir.resolve()), "--port", str(args.port)]
             if args.demo:
                 serve_args.append("--demo")
-            return serve_main(serve_args)
+            # The scan already succeeded; a dashboard port clash must not
+            # turn a finished scan into a failed one.
+            serve_main(serve_args)
         return 0
     except ScanFailure as exc:
         atomic_text(args.output_dir / "attempt.json", json_text(exc.diagnostic))

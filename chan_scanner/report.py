@@ -10,6 +10,8 @@ import tempfile
 
 from .indicators import macd
 
+DEFAULT_DASHBOARD_PORT = 8765
+
 
 def atomic_text(path, content):
     path = Path(path)
@@ -52,19 +54,21 @@ def csv_text(payload):
     return "\ufeff" + stream.getvalue()
 
 
-def html_text(payload):
+def html_text(payload, dashboard_port=DEFAULT_DASHBOARD_PORT):
     # Escape data before embedding it in an HTML script element. Text fields are
     # assigned through textContent in the viewer, never interpolated as markup.
+    if type(dashboard_port) is not int or not 1 <= dashboard_port <= 65535:
+        raise ValueError("看板端口必须为1到65535的整数")
     visible = {k: v for k, v in payload.items() if k != "records"}
     # Historical reports can acquire the new display without altering their
     # saved scan inputs or their original result JSON.
     visible["rows"] = [{**row, "macd": row.get("macd") or macd(row["bars"])}
                        for row in payload["rows"]]
     data = json.dumps(visible, ensure_ascii=False, allow_nan=False).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
-    return _HTML.replace("__SCAN_DATA__", data)
+    return _HTML.replace("__DASHBOARD_PORT__", str(dashboard_port)).replace("__SCAN_DATA__", data)
 
 
-def save_result(payload, output_dir):
+def save_result(payload, output_dir, dashboard_port=DEFAULT_DASHBOARD_PORT):
     """Publish an immutable run first, then atomically update the latest pointer."""
     root = Path(output_dir).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -79,7 +83,7 @@ def save_result(payload, output_dir):
     atomic_text(run / "result.json", json_text(summary))
     atomic_text(run / "matches.csv", csv_text(payload))
     atomic_text(run / "structures.jsonl", "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in payload["records"]))
-    atomic_text(run / "report.html", html_text(payload))
+    atomic_text(run / "report.html", html_text(payload, dashboard_port=dashboard_port))
     latest = {"generated": payload["generated"], "market_date": payload["market_date"],
               "scope": payload["scope"], "hits": payload["hits"],
               "complete": payload["complete"], "run": run.name,
@@ -99,7 +103,7 @@ _HTML = r'''<!doctype html>
 header{display:flex;align-items:start;justify-content:space-between;gap:24px}h1{font-size:26px;margin:0 0 4px;font-weight:650}p{margin:6px 0;color:var(--dim)}.tag{color:var(--green);font-size:12px;letter-spacing:2px}
 .header-actions{display:flex;align-items:flex-end;flex-direction:column;gap:10px}.header-actions p{white-space:pre-line;text-align:right;font-size:12px}.primary{background:#2563eb;color:#fff;border-color:#2563eb;padding:9px 18px;font-weight:600;box-shadow:0 3px 10px #2563eb20}.primary:hover{background:#1d4ed8;border-color:#1d4ed8}.primary:disabled{cursor:wait;opacity:.65}
 .scan-status{display:flex;align-items:center;gap:16px;margin:18px 0 0;background:#edf4ff;border:1px solid #d6e5fc;border-radius:10px;padding:12px 16px;color:#31577f}.scan-status[hidden]{display:none}.scan-status progress{width:180px;max-width:35%;accent-color:#2563eb}.scan-status.error{background:#fff7ed;border-color:#f3d4ab;color:#975b13}.scan-status small{display:block;color:inherit}.scan-status a{color:#1d4ed8}.scan-status code{background:#ffffffb0;padding:1px 5px;border-radius:4px}.scan-status [hidden]{display:none}
-.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:24px 0}.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 15px #1e3a5f04}.stat{padding:14px 18px;color:var(--dim)}.stat strong{display:block;font-size:28px;color:var(--text);font-weight:600}.layout{display:grid;grid-template-columns:310px 1fr;gap:16px}.panel{padding:18px;min-width:0}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:24px 0}.stats[hidden]{display:none}.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 3px 15px #1e3a5f04}.stat{padding:14px 18px;color:var(--dim)}.stat strong{display:block;font-size:28px;color:var(--text);font-weight:600}.layout{display:grid;grid-template-columns:310px 1fr;gap:16px}.panel{padding:18px;min-width:0}
 input,select,button{font:inherit;color:var(--text);background:#fff;border:1px solid #ccd7e5;border-radius:7px;padding:7px 10px}input{width:100%}input:focus,select:focus,button:focus-visible{outline:2px solid #93b4f5;outline-offset:2px}button{cursor:pointer}button:hover{border-color:var(--green)}.rows{margin-top:12px;max-height:660px;overflow:auto}.row{display:block;width:100%;text-align:left;margin:6px 0;background:transparent;border-color:var(--line);padding:10px 12px}.row.active{border-color:#39a798;background:#edf9f5}.row small{display:block;color:var(--dim)}
 .topline{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.topline strong{font-size:18px}.toolbar{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}label{cursor:pointer;color:var(--dim)}label input{width:auto;accent-color:#2563eb}canvas{display:block;width:100%;height:440px;background:#fcfdff;border:1px solid #edf1f6;border-radius:8px;touch-action:pan-y}.legend{display:flex;gap:15px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:10px 0}.legend b{font-weight:normal}.detail{font-variant-numeric:tabular-nums}.notice{padding:10px 14px;border-left:3px solid var(--orange);margin:12px 0;background:#fff5e5;color:#8a591a}.empty{padding:60px 20px;text-align:center;color:var(--dim)}footer{margin-top:20px;font-size:12px;color:var(--dim)}details{margin-top:12px;color:var(--dim)}pre{white-space:pre-wrap;word-break:break-all;font-size:12px}#hover{min-height:24px;color:var(--dim);font-size:12px}
 @media(max-width:900px){main{padding:16px}.layout{grid-template-columns:1fr}.stats{grid-template-columns:repeat(3,1fr)}.rows{max-height:180px}canvas{height:370px}header{display:block}.header-actions{align-items:flex-start;margin-top:12px}.header-actions p{text-align:left}h1{font-size:22px}.scan-status{align-items:start;flex-direction:column}.scan-status progress{max-width:100%;width:100%}}@media print{body{background:#fff;color:#000}.panel,.stat{border-color:#aaa}button,input,.toolbar,.scan-status{display:none}}
@@ -107,8 +111,32 @@ input,select,button{font:inherit;color:var(--text);background:#fff;border:1px so
 .match-badge{display:inline-block;font-size:11px;font-weight:500;line-height:1.7;border-radius:4px;padding:0 5px;margin-left:7px;vertical-align:middle;background:#eaf3ff;color:#245fa6}.match-badge.near{background:#fff2d9;color:#8e5c14}.list-summary{font-size:12px;color:var(--dim);padding:5px 1px}.load-more{display:block;width:100%;margin:12px 0;background:#f6f9fd}.stat small{display:block;font-size:11px;margin-top:3px;color:var(--dim)}.chart-hint{font-size:12px;color:var(--dim);align-self:center}.price-chart{height:360px;cursor:crosshair}.macd-chart{height:150px;cursor:crosshair}.macd-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:13px 0 5px;color:var(--dim);font-size:12px}.macd-heading strong{font-weight:600}.macd-heading span{display:flex;gap:14px}.macd-heading b{font-weight:500}.dif-label{color:#b86b08}.dea-label{color:#2563eb}.hist-label{color:#b4414e}.chart-hover{min-height:24px;color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
 #chart-dialog{width:calc(100vw - 36px);max-width:1640px;max-height:calc(100vh - 30px);padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:#fff;color:var(--text);box-shadow:0 24px 100px #1a345e35;overflow:auto}#chart-dialog::backdrop{background:#172c4870;backdrop-filter:blur(3px)}.dialog-heading{display:flex;justify-content:space-between;gap:15px;align-items:start}.dialog-heading strong{font-size:20px}.dialog-heading p{font-size:12px;margin:3px 0}.dialog-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0}.dialog-toolbar small{color:var(--dim);margin-left:auto}.dialog-toolbar span{color:var(--dim);font-size:12px}#dialog-chart{height:clamp(220px,calc(100vh - 380px),650px)}#dialog-macd{height:140px}#zoom-in:disabled,#zoom-out:disabled{opacity:.45;cursor:default}body:has(#chart-dialog[open]){overflow:hidden}
 @media(max-width:900px){.price-chart{height:300px}.macd-chart{height:135px}#chart-dialog{padding:14px;width:calc(100vw - 12px);max-height:calc(100vh - 12px)}.dialog-toolbar small{width:100%;margin:0}.dialog-heading strong{font-size:17px}#dialog-chart{height:clamp(220px,calc(100vh - 390px),500px)}}
+.spinner{width:15px;height:15px;flex:0 0 auto;border:2px solid #b9cdea;border-top-color:#2563eb;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#scan-eta{color:#5b7fa6;font-variant-numeric:tabular-nums}
+.first-run{display:flex;align-items:center;gap:20px;margin:22px 0 0;padding:20px 22px;border:1px solid #cfe0f8;border-radius:14px;background:linear-gradient(180deg,#f8fbff,#eef5ff)}
+.first-run[hidden]{display:none}.first-run-copy{flex:1;min-width:0}
+.first-run strong{display:block;font-size:16px;margin-bottom:6px}
+.first-run p{margin:4px 0;color:#41586f;font-size:13px;line-height:1.65}
+.first-run b{color:#1d4ed8}.first-run .first-run-hint{color:#7b8ea3;font-size:12px}
+.first-run button{flex:0 0 auto}
+.radar{position:relative;width:54px;height:54px;flex:0 0 auto;display:grid;place-items:center}
+.radar span{position:absolute;inset:0;border:1px solid #7aa7e0;border-radius:50%;opacity:0;animation:ping 2.4s ease-out infinite}
+.radar span:nth-child(2){animation-delay:1.2s}
+.radar i{width:10px;height:10px;border-radius:50%;background:#2563eb;box-shadow:0 0 0 4px #2563eb22;animation:core 1.2s ease-in-out infinite}
+@keyframes ping{0%{transform:scale(.28);opacity:.75}70%{opacity:.12}100%{transform:scale(1);opacity:0}}
+@keyframes core{0%,100%{transform:scale(.86);opacity:.85}50%{transform:scale(1.12);opacity:1}}
+@media(max-width:900px){.first-run{flex-direction:column;align-items:flex-start;gap:14px}.first-run button{width:100%}}
+@media(prefers-reduced-motion:reduce){.spinner,.radar span,.radar i{animation:none}.radar span{opacity:.2}}
 </style></head><body><main><header><div><div class="tag">CHAN / DAILY SCANNER</div><h1>日 K 均线与缠论结构扫描</h1><p id="rule"></p></div><div class="header-actions"><button type="button" id="rescan" class="primary">重新扫描</button><p id="meta"></p></div></header>
-<section id="scan-status" class="scan-status" role="status" aria-live="polite" hidden><progress id="scan-progress" hidden aria-label="扫描进度"></progress><div><span id="scan-message"></span><small id="service-help" hidden>请先双击 <code>run_scan.bat</code>，再<a id="dashboard-link" href="http://127.0.0.1:8765/">打开扫描页</a>。</small></div></section>
+<section id="scan-status" class="scan-status" role="status" aria-live="polite" hidden><i class="spinner" id="scan-spinner" hidden aria-hidden="true"></i><progress id="scan-progress" hidden aria-label="扫描进度"></progress><div><span id="scan-message"></span><small id="scan-eta" hidden></small><small id="service-help" hidden>先运行 <code>run_scan.sh</code>（macOS / Linux）或双击 <code>run_scan.bat</code>（Windows），再<a id="dashboard-link" href="http://127.0.0.1:__DASHBOARD_PORT__/">打开扫描页</a>。</small></div></section>
+<section id="first-run" class="first-run" hidden>
+<div class="radar" aria-hidden="true"><span></span><span></span><i></i></div>
+<div class="first-run-copy"><strong>还没有扫描结果</strong>
+<p>首次扫描要逐只拉取沪深北 5,500 多只个股的日 K，通常需要 <b>3–5 分钟</b>。开始后请保持这个窗口打开，进度和预计剩余时间会实时显示。</p>
+<p class="first-run-hint" id="first-run-hint">扫描只在本机运行，不会上传任何数据。</p></div>
+<button type="button" id="first-run-start" class="primary">开始首次扫描</button>
+</section>
 <div id="warnings"></div><div class="stats" id="stats"></div><div class="layout"><aside class="panel"><strong>符合条件的股票</strong><p>点击个股核对均线、笔和三笔重叠中枢</p><input id="search" placeholder="搜索代码 / 名称" aria-label="搜索股票"><div class="rows" id="rows"></div></aside><section class="panel"><div class="topline"><strong id="title">选择股票</strong><span class="detail" id="numbers"></span></div><div class="toolbar"><select id="window" aria-label="显示K线根数"><option value="120" selected>最近120根</option><option value="90">最近90根</option><option value="60">最近60根</option><option value="30">最近30根</option></select><button type="button" id="pan-back" aria-label="查看更早K线">← 前段</button><button type="button" id="pan-forward" aria-label="查看更新K线">后段 →</button><label><input type="checkbox" id="showMA" checked> 均线</label><label><input type="checkbox" id="showBi" checked> 笔</label><label><input type="checkbox" id="showHub" checked> 中枢</label><button type="button" id="expand-chart">放大查看</button><span class="chart-hint">双击图表放大</span></div><div class="legend"><b style="color:#aa7410">MA5</b><b style="color:#2563eb">MA10</b><b style="color:#8755bb">MA20</b><b style="color:#475569">MA60</b><b style="color:#008b78">笔 · 末笔虚线</b><b style="color:#b47712">中枢 · 可变末段虚框</b></div><canvas id="chart" class="price-chart" aria-label="日K、均线、笔与中枢图"></canvas>
 <div class="macd-heading"><strong>MACD (12, 26, 9)</strong><span><b class="dif-label">DIF</b><b class="dea-label">DEA</b><b class="hist-label">红绿柱 ×2</b></span></div>
 <canvas id="macd-chart" class="macd-chart" aria-label="MACD副图"></canvas><div id="hover"></div><p id="condition"></p><p id="structure"></p><details><summary>数据来源与口径</summary><pre id="source"></pre></details></section></div><footer>中枢沿用原仓库的连续三笔重叠窗口，允许多个窗口重叠，不做中枢合并或级别升级。末笔及依赖末笔的中枢仍可随新 K 线变化。本报告只计算结构与均线条件。</footer></main>
@@ -139,11 +167,13 @@ function selectionDescription(row){
   return c.match_type==='near'?`均线接近 · 差 ${n(c.ma5_ma10_gap_abs)} 元（≤${c.near_ma_gap}元）`:`金叉 ${date(c.cross.date)}`;
 }
 $('meta').textContent=`数据日期 ${date(data.market_date)}\n生成时间 ${data.generated}`;
-for(const warning of data.warnings){const e=document.createElement('div');e.className='notice';e.textContent=warning;$('warnings').append(e)}
+const blankView=!data.rows.length&&!data.success;
+for(const warning of blankView?[]:data.warnings){const e=document.createElement('div');e.className='notice';e.textContent=warning;$('warnings').append(e)}
 if(data.source.provider==='synthetic_demo'){const e=document.createElement('div');e.className='notice';e.textContent='离线演示：所有行情均为构造数据，不代表真实市场扫描。';$('warnings').prepend(e)}
 const scopeName={all_a_shares:'沪深北全市场',limited_market:'限定数量试扫',specified_symbols:'指定股票 / 离线数据'}[data.scope]||data.scope;
 for(const [label,value] of [[scopeName,data.requested],['成功分析',data.success],['均线命中',data.hits],['陈旧截面排除',data.stale],['失败 / 历史不足',`${data.errors.length} / ${data.insufficient}`]]){const e=document.createElement('div');e.className='stat';e.textContent=label;const v=document.createElement('strong');v.textContent=value;e.append(v);if(label==='均线命中'&&nearEnabled){const small=document.createElement('small'),nearCount=data.rows.filter(r=>r.condition.match_type==='near').length;small.textContent=`金叉 ${data.hits-nearCount} · 均线接近 ${nearCount}`;e.append(small)}$('stats').append(e)}
 $('source').textContent=JSON.stringify({scope:data.scope,source:data.source,settings:data.settings,reference_date:data.reference_date,reference_method:data.reference_method,complete:data.complete,errors:data.errors},null,2);
+if(blankView)$('stats').hidden=true;
 function renderList(){
   const q=$('search').value.toLowerCase(),filtered=data.rows.filter(r=>(r.symbol+r.name).toLowerCase().includes(q));
   $('rows').replaceChildren();
@@ -252,17 +282,32 @@ $('pan-forward').onclick=()=>{viewOffset-=Math.max(1,Math.floor(Number($('window
 window.addEventListener('resize',render);
 selected=data.rows[0]||null;renderList();render();
 
-const serviceBase=location.protocol==='file:'?'http://127.0.0.1:8765':location.origin;
-let pollTimer=null,followScan=false,scanEpoch=0,reconnectAttempts=0;
+const serviceBase=location.protocol==='file:'?'http://127.0.0.1:__DASHBOARD_PORT__':location.origin;
+let pollTimer=null,followScan=false,scanEpoch=0,reconnectAttempts=0,scanStart=0,lastDone=0,lastTotal=0,etaTimer=null;
 $('dashboard-link').href=serviceBase+'/';
+const firstRun=$('first-run');
+const clock=ms=>{const t=Math.max(0,Math.round(ms/1000));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+function updateEta(){
+  const eta=$('scan-eta'),elapsed=scanStart?Date.now()-scanStart:0,rate=lastDone/elapsed;
+  if(!scanStart||!lastTotal||rate<=0){eta.hidden=true;return}
+  eta.hidden=false;eta.textContent=`已用 ${clock(elapsed)} · 预计剩余 ${clock((lastTotal-lastDone)/rate)}`;
+}
 function statusMessage(message,{error=false,running=false,done=0,total=0,help=false}={}){
   $('scan-status').hidden=false;
   $('scan-status').classList.toggle('error',error);
   $('scan-message').textContent=message;
   $('service-help').hidden=!help;
+  $('scan-spinner').hidden=!running;
   $('scan-progress').hidden=!running;
   if(total>0){$('scan-progress').max=total;$('scan-progress').value=Math.min(done,total)}
   else $('scan-progress').removeAttribute('value');
+  lastDone=done;lastTotal=total;
+  if(running){
+    firstRun.hidden=true;
+    if(!scanStart)scanStart=Date.now();
+    if(!etaTimer)etaTimer=setInterval(updateEta,1000);
+    updateEta();
+  }else{clearInterval(etaTimer);etaTimer=null;scanStart=0;$('scan-eta').hidden=true}
   $('rescan').disabled=running;
   $('rescan').textContent=running?'扫描中…':'重新扫描';
 }
@@ -279,6 +324,7 @@ function showScanStatus(status){
   const running=status.state==='running',done=Number(status.done)||0,total=Number(status.total)||0;
   if(running){
     followScan=true;
+    if(status.started_at)scanStart=Number(status.started_at)*1000;
     const stage={list:'正在获取全市场股票列表',scan:'正在扫描日 K',save:'正在保存结果'}[status.stage]||'正在计算笔与中枢';
     statusMessage(total>0?`${stage}：${done} / ${total}`:(status.message||stage),{running:true,done,total});
     clearTimeout(pollTimer);pollTimer=setTimeout(()=>pollScan(true),1500);
@@ -313,8 +359,9 @@ async function pollScan(showError=false,epoch=scanEpoch){
     }
   }
 }
-$('rescan').onclick=async()=>{
-  clearTimeout(pollTimer);followScan=true;reconnectAttempts=0;const epoch=++scanEpoch;
+async function startScan(){
+  clearTimeout(pollTimer);followScan=true;reconnectAttempts=0;scanStart=Date.now();const epoch=++scanEpoch;
+  firstRun.hidden=true;
   statusMessage('正在启动全市场扫描…',{running:true});
   try{
     const status=await scannerRequest('/api/scan',{method:'POST',headers:{'Content-Type':'application/json','X-Scanner-Request':'1'},body:'{}'});
@@ -326,6 +373,17 @@ $('rescan').onclick=async()=>{
     statusMessage('正在确认扫描是否已启动…',{running:true});
     await pollScan(true,epoch);
   }
-};
+}
+$('rescan').onclick=startScan;
+$('first-run-start').onclick=startScan;
+if(blankView){
+  firstRun.hidden=false;
+  scannerRequest('/api/scan/status').then(status=>{
+    if(status.state==='running'){$('first-run-hint').textContent='扫描已在进行，进度会实时显示。';showScanStatus(status)}
+    else $('first-run-hint').textContent='扫描服务已就绪，点击右侧按钮开始。';
+  }).catch(()=>{
+    $('first-run-hint').textContent='未检测到本机扫描服务：请先运行 run_scan.sh（macOS / Linux）或双击 run_scan.bat（Windows），再回到本页。';
+  });
+}
 void pollScan(false);
 </script></body></html>'''

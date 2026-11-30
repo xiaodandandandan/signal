@@ -6,9 +6,37 @@ import re
 import tempfile
 import unittest
 
-from chan_scanner.cli import FileData, demo_data, main
+from chan_scanner.cli import ConsoleProgress, FileData, demo_data, main, parser
 from chan_scanner.report import csv_text, html_text, save_result
 from chan_scanner.scanner import run_scan
+
+
+class ConsoleProgressTests(unittest.TestCase):
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    def test_tty_progress_rewrites_one_line_and_pads_cjk_width(self):
+        stream = self.Tty()
+        console = ConsoleProgress(stream)
+        console.stage("正在读取沪深北股票列表与交易日")
+        console.scan(500, 5580)
+        console.close()
+        out = stream.getvalue()
+        self.assertTrue(out.startswith("\r"))
+        self.assertEqual(out.count("\n"), 1)  # 只有 close() 里的那一个换行
+        self.assertIn("500/5580", out)
+        self.assertIn("剩余", out)
+        self.assertNotIn("None", out)
+
+    def test_piped_output_degrades_to_one_line_per_update(self):
+        stream = io.StringIO()
+        console = ConsoleProgress(stream)
+        console.stage("读取股票列表")
+        console.scan(1, 2)
+        out = stream.getvalue()
+        self.assertEqual(out.count("\n"), 2)
+        self.assertIn("日 K 分析进度：1/2", out)
 
 
 class ReportTests(unittest.TestCase):
@@ -33,6 +61,21 @@ class ReportTests(unittest.TestCase):
         blob = re.search(r'<script type="application/json" id="scan-data">(.*?)</script>', html, re.S)[1]
         self.assertEqual(json.loads(blob)["rows"][0]["name"], payload["rows"][0]["name"])
         self.assertNotIn("records", json.loads(blob))
+
+    def test_html_bakes_the_dashboard_port_and_rejects_a_bad_one(self):
+        payload = self.result()
+        html = html_text(payload, dashboard_port=8901)
+        self.assertIn("http://127.0.0.1:8901", html)
+        self.assertNotIn("__DASHBOARD_PORT__", html)
+        self.assertNotIn("127.0.0.1:8765", html)
+        for bad in (0, 65536, True, "8765"):
+            with self.assertRaises(ValueError):
+                html_text(payload, dashboard_port=bad)
+
+    def test_default_output_dir_is_the_repository_results_folder(self):
+        arguments = parser().parse_args([])
+        self.assertEqual(arguments.output_dir, Path(__file__).resolve().parents[1] / "results")
+        self.assertEqual(arguments.port, 8765)
 
     def test_csv_formula_safety_and_no_phantom_provisional_stroke(self):
         payload = self.result()

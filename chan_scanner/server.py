@@ -9,13 +9,14 @@ import re
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import unquote, urlsplit
 import webbrowser
 
 from .cli import FileData, demo_data
-from .report import atomic_text, html_text, json_text, save_result
+from .report import DEFAULT_DASHBOARD_PORT, atomic_text, html_text, json_text, save_result
 from .scanner import CHINA, ScanFailure, Settings, run_scan
 
 
@@ -37,15 +38,18 @@ def _empty_payload(demo=False):
 
 
 class DashboardState:
-    def __init__(self, output_dir, runner=None, provider=None, demo=False):
+    def __init__(self, output_dir, runner=None, provider=None, demo=False,
+                 dashboard_port=DEFAULT_DASHBOARD_PORT):
         self.output_dir = Path(output_dir).resolve()
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.runner = runner or run_scan
         self.provider = provider
         self.demo = bool(demo)
+        self.dashboard_port = dashboard_port
         self.lock = threading.Lock()
         self.status = {"state": "idle", "stage": "idle", "done": 0, "total": 0,
-                       "message": "点击重新扫描开始", "report_url": None, "error": None}
+                       "message": "点击重新扫描开始", "report_url": None, "error": None,
+                       "started_at": None}
         latest = self.latest_run()
         if latest:
             self.status["report_url"] = "/results/" + latest.name + "/report.html"
@@ -100,7 +104,7 @@ class DashboardState:
             values.setdefault("near_ma_gap", 1.0)
             settings = Settings(**values).validate()
             self.status.update(state="running", stage="starting", done=0, total=0,
-                               message="准备扫描日K行情…", error=None)
+                               message="准备扫描日K行情…", error=None, started_at=time.time())
             worker = threading.Thread(target=self._work, args=(settings,), name="daily-ma-scan", daemon=True)
             worker.start()
             return {"started": True, **self.status}
@@ -123,7 +127,7 @@ class DashboardState:
                 provider = FileData(demo_data(), demo=True)
                 symbols = provider.list_symbols()
             payload = self.runner(provider=provider, symbols=symbols, settings=settings, progress=progress)
-            run = save_result(payload, self.output_dir)
+            run = save_result(payload, self.output_dir, dashboard_port=self.dashboard_port)
             with self.lock:
                 self.status.update(state="success", stage="done", done=payload["requested"],
                                    total=payload["requested"], message=f"扫描完成：命中 {payload['hits']} 只",
@@ -241,7 +245,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif self.route == "/api/scan/status":
                 self._json(200, app.snapshot())
             elif self.route == "/":
-                self._send(200, html_text(app.read_payload()), FILES["report.html"])
+                self._send(200, html_text(app.read_payload(), dashboard_port=app.dashboard_port),
+                           FILES["report.html"])
             elif self.route.startswith("/results/"):
                 parts = self.route.split("/")
                 if len(parts) != 4 or parts[3] not in FILES:
@@ -253,7 +258,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._json(403, {"error": "禁止访问结果目录以外的文件"})
                     return
                 if parts[3] == "report.html":
-                    self._send(200, html_text(app.read_payload(run)), FILES[parts[3]])
+                    self._send(200, html_text(app.read_payload(run), dashboard_port=app.dashboard_port),
+                               FILES[parts[3]])
                 else:
                     self._send(200, file.read_bytes(), FILES[parts[3]])
             else:
@@ -301,7 +307,11 @@ def create_server(output_dir, port=8765, runner=None, provider=None, demo=False,
     if type(port) is not int or not 0 <= port <= 65535:
         raise ValueError("端口必须为0到65535的整数")
     app = DashboardState(output_dir, runner=runner, provider=provider, demo=demo)
-    return DashboardServer((host, port), app)
+    server = DashboardServer((host, port), app)
+    # The report bakes in this port so a report opened from disk still knows
+    # which local dashboard to talk to when --port was not the default.
+    app.dashboard_port = server.server_port
+    return server
 
 
 def main(argv=None):
@@ -328,9 +338,15 @@ def main(argv=None):
                 if not args.no_browser:
                     webbrowser.open(url)
                 return 0
-            print(f"端口{args.port}已被其他服务或结果目录占用，请使用--port指定其他端口。", file=sys.stderr)
+            suggestions = [port for port in (args.port + 1, args.port + 2, 8766, 8765)
+                           if 1 <= port <= 65535 and port != args.port]
+            print(f"端口 {args.port} 已被占用，看板无法启动。", file=sys.stderr)
+            print(f"换个端口重试：python dashboard.py --port {suggestions[0]}", file=sys.stderr)
+            print(f"已生成的扫描结果仍然可用：{args.output_dir.resolve()}", file=sys.stderr)
         except (OSError, ValueError, urllib.error.URLError):
-            print(f"看板启动失败：{exc}；请使用--port指定其他端口。", file=sys.stderr)
+            print(f"端口 {args.port} 无法绑定：{exc}", file=sys.stderr)
+            print(f"换个端口重试：python dashboard.py --port {args.port + 1 if args.port < 65535 else 8765}", file=sys.stderr)
+            print(f"已生成的扫描结果仍然可用：{args.output_dir.resolve()}", file=sys.stderr)
         return 1
     except (ValueError, KeyError, TypeError) as exc:
         print("看板启动失败：" + str(exc), file=sys.stderr)

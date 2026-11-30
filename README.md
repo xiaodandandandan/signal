@@ -26,16 +26,21 @@ git clone https://github.com/xiaodandandandan/signal.git
 cd signal
 ```
 
-在本目录执行：
+在本目录执行（Windows / macOS / Linux 相同，只有解释器名字不同）：
 
-```powershell
+```shell
 # 打开浅色扫描页，在右上角点击“重新扫描”
 python dashboard.py
+python3 dashboard.py        # macOS / Linux 若没有 python 命令
+
+# 或者直接双击 / 运行启动器
+run_scan.sh                 # macOS / Linux（已带可执行位）
+run_scan.bat                # Windows 双击
 
 # 扫描沪深北全市场，并打开结果
 python scan.py --open
 
-# 或用 Python Launcher
+# 或用 Python Launcher（仅 Windows）
 py -3 scan.py --open
 
 # 先扫前 100 只测试行情连接（报告会标为限定数量）
@@ -57,13 +62,17 @@ python scan.py --demo --output-dir demo_results --open
 python scan.py --help
 ```
 
-Windows 双击 `run_scan.bat` 会打开浅色扫描页。点击右上角 **重新扫描** 开始扫描，页面显示进度，完成后自动打开新结果；扫描中按钮会禁用，失败时保留已有报告。保持启动窗口打开即可随时重扫；不创建定时任务。启动器优先使用本目录虚拟环境或电脑上已有的 Codex Python 运行时，也可使用系统 Python。
+**第一次扫描**：仓库不含 `results/`，克隆后打开页面会显示一张引导卡（脉动雷达图标 + 预计耗时 + 开始按钮），点它即开始全市场扫描。终端里也会打印一行首次提示，扫描过程是一个单行动画，包含进度条、已用时间和预计剩余时间；重定向到文件或 CI 时自动退化为逐行日志。
+
+Windows 双击 `run_scan.bat` 会打开浅色扫描页，启动器依次尝试本目录 `.venv`、`py -3`、`python`。点击右上角 **重新扫描** 开始扫描，页面显示进度和预计剩余时间，完成后自动打开新结果；扫描中按钮会禁用，失败时保留已有报告。保持启动窗口打开即可随时重扫；不创建定时任务。若 Python 低于 3.10，程序会直接给出中文提示而不是抛出语法错误。
 
 主图下方显示 **MACD (12,26,9)**，包含 DIF、DEA 和红绿柱。MACD 只用于看图，不增加筛选条件。**双击 K 线或 MACD 副图**，或点击“放大查看”，会打开大图弹窗；支持放大、缩小、重置 120 根、顶部前后按钮平移和 Esc 关闭。主图、MACD 和弹窗始终使用相同的日期坐标。
 
 页面重新扫描固定使用最近 120 根，并重置试扫数量限制为全市场。历史批次保留当时的实际取数根数，新扫描按 120 根重算笔与中枢。命令行 `--count` 仍可供需要其他历史长度的高级调用使用。
 
-默认地址为 `http://127.0.0.1:8765/`，仅本机可访问。可用 `python dashboard.py --port 8766` 指定其他端口。已有 `report.html` 仍可双击离线查看；离线报告的重新扫描按钮会连接本机默认端口的扫描服务，服务未启动时会提示先双击 `run_scan.bat`。`python dashboard.py --demo --output-dir demo_results` 可用合成行情验证按钮流程，页面会标明演示数据。
+默认地址为 `http://127.0.0.1:8765/`，仅本机可访问（服务代码显式拒绝绑定其他地址）。可用 `python dashboard.py --port 8766` 指定其他端口；用 `scan.py --port 8766 --open` 时，报告里的重扫按钮会跟着指向 8766，不会再连错端口。端口被占用时会提示换端口，并说明本次扫描结果已经落盘、可直接打开 `report.html`。
+
+已有 `report.html` 仍可双击离线查看；此时重扫按钮会连接生成该报告时所用的端口，服务未启动则提示先运行 `run_scan.sh`（macOS / Linux）或双击 `run_scan.bat`（Windows）。`python dashboard.py --demo --output-dir demo_results` 可用合成行情验证按钮流程，页面会标明演示数据。
 
 ## 输出
 
